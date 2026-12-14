@@ -1,0 +1,138 @@
+/*
+Copyright 2026. projectsveltos.io. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package app
+
+import (
+	"context"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	logs "github.com/projectsveltos/libsveltos/lib/logsettings"
+	"github.com/projectsveltos/sveltos-agent/controllers"
+	"github.com/projectsveltos/sveltos-agent/pkg/evaluation"
+)
+
+// ServeCluster serves one managed cluster, from the management cluster sveltos-agent runs in
+// (agentless mode), until ctx is canceled, the token to access the managed cluster expires, a
+// CustomResourceDefinition a policy is waiting for gets installed, or something fails. It
+// builds a manager of its own (a cache scoped to the cluster, its own controllers and evaluation
+// manager), with metrics, probes and webhook switched off: those are served once by the process.
+//
+// mgmtConfig points to the management cluster. watchScope restricts the namespaces watched, nil
+// watches everything.
+func ServeCluster(ctx context.Context, mgmtConfig *rest.Config, scheme *runtime.Scheme, sveltosNamespace string,
+	ref ClusterRef, watchScope evaluation.WatchScope) error {
+
+	logger := ctrl.Log.WithName("worker").WithValues("cluster", ref.String())
+
+	// The context ends either because the caller stops serving the cluster or because it needs to start
+	// again (the token to access the managed cluster expired, ...): in the latter, everything is
+	// rebuilt, with a new token.
+	workerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	mgmtConfig = rest.CopyConfig(mgmtConfig)
+
+	remoteRestConfig, err := fetchManagedClusterRestConfig(workerCtx, mgmtConfig, ref, logger)
+	if err != nil {
+		return err
+	}
+
+	remoteClient, err := client.New(remoteRestConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		return err
+	}
+
+	mgr, err := ctrl.NewManager(mgmtConfig, getWorkerCtrlOptions(scheme, ref))
+	if err != nil {
+		return err
+	}
+
+	sendReports, doSendReports := getReportMode()
+
+	// Events are about resources of the managed cluster, so they are written there. The recorder
+	// stops with the worker.
+	eventRecorder, err := newRemoteEventRecorder(workerCtx, remoteRestConfig, scheme)
+	if err != nil {
+		return err
+	}
+
+	// Each cluster has its own evaluation manager. A CustomResourceDefinition a policy was waiting for
+	// being installed restarts this worker only.
+	evaluator := evaluation.NewManager(workerCtx, logger, &evaluation.ManagerParams{
+		LocalConfig:          mgr.GetConfig(),
+		RemoteConfig:         remoteRestConfig,
+		LocalClient:          mgr.GetClient(),
+		RemoteClient:         remoteClient,
+		SveltosNamespace:     sveltosNamespace,
+		ClusterNamespace:     ref.Namespace,
+		ClusterName:          ref.Name,
+		ClusterType:          ref.Type,
+		Version:              version,
+		IntervalInSecond:     int64(evaluationInterval),
+		IsInMgmtCluster:      true,
+		SendReport:           doSendReports,
+		DiscardManagedFields: discardManagedFields,
+		EnableNatsWatcher:    enableNatsWatcher,
+		EventRecorder:        eventRecorder,
+		WatchScope:           watchScope,
+		LuaCallStackSize:     luaCallStackSize,
+		LuaRegistrySize:      luaRegistrySize,
+		RestartFunc:          cancel,
+	})
+
+	params := &controllersParams{
+		sveltosNamespace: sveltosNamespace,
+		ref:              ref,
+		isInMgmtCluster:  true,
+		sendReports:      sendReports,
+		evaluator:        evaluator,
+	}
+
+	go restartIfNeeded(workerCtx, cancel, remoteRestConfig, logger.WithName("restarter"))
+	go controllers.StartVersionPoller(workerCtx, remoteRestConfig, mgr.GetClient(), evaluator, logger)
+	go func() {
+		if err := startControllers(workerCtx, mgr, params); err != nil && workerCtx.Err() == nil {
+			logger.V(logs.LogInfo).Error(err, "failed to start controllers")
+			cancel()
+		}
+	}()
+
+	return mgr.Start(workerCtx)
+}
+
+// getWorkerCtrlOptions returns the options of the manager of one cluster of a group: a cache
+// scoped to that cluster, and no metrics, probes or webhook (served once by the process).
+func getWorkerCtrlOptions(s *runtime.Scheme, ref ClusterRef) ctrl.Options {
+	return ctrl.Options{
+		Scheme:                 s,
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+		Cache:                  getCacheOptions(true, ref),
+		Controller: config.Controller{
+			// All workers register controllers with the same names, and a worker is started
+			// again when the token expires
+			SkipNameValidation: ptr.To(true),
+		},
+	}
+}
