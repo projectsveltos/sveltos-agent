@@ -198,7 +198,7 @@ func getClassifierWithKubernetesConstraints() *libsveltosv1beta1.Classifier {
 			KubernetesVersionConstraints: []libsveltosv1beta1.KubernetesVersionConstraint{
 				{
 					Comparison: string(libsveltosv1beta1.OperationEqual),
-					Version:    "v1.27.4",
+					Version:    "v1.27.5",
 				},
 			},
 		},
