@@ -97,7 +97,7 @@ var _ = Describe("Manager: classifier evaluation", func() {
 	})
 
 	It("IsVersionAMatch: comparisonEqual returns false when version does not match", func() {
-		classifier = getClassifierWithKubernetesConstraints("v1.27.4", libsveltosv1beta1.ComparisonEqual)
+		classifier = getClassifierWithKubernetesConstraints("v1.27.5", libsveltosv1beta1.ComparisonEqual)
 		Expect(testEnv.Create(ctx, classifier)).To(Succeed())
 		waitForObject(ctx, testEnv.Client, classifier)
 

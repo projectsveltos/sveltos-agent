@@ -100,19 +100,19 @@ status:
     sizeBytes: 80539316
   - names:
     - docker.io/library/import-2023-03-30@sha256:bc62ad5ef079f124bf4ce9f5081c81a470f65f40c75410f4e92d41110efc2c10
-    - registry.k8s.io/kube-apiserver:v1.27.4
+    - registry.k8s.io/kube-apiserver:v1.27.5
     sizeBytes: 77963758
   - names:
     - docker.io/library/import-2023-03-30@sha256:4cbf1960d5032e986b2b7338be6d0d6fe4db3ffea16ba5d6e5abfc8302c4cd8d
-    - registry.k8s.io/kube-controller-manager:v1.27.4
+    - registry.k8s.io/kube-controller-manager:v1.27.5
     sizeBytes: 66691196
   - names:
     - docker.io/library/import-2023-03-30@sha256:277d17eeebfa501295da50bd4fe3207a3ca887c8cd4dbafe4fbfdfa217d94f2a
-    - registry.k8s.io/kube-proxy:v1.27.4
+    - registry.k8s.io/kube-proxy:v1.27.5
     sizeBytes: 63443452
   - names:
     - docker.io/library/import-2023-03-30@sha256:da595fb6702a4ca54fbd0fb0e68f906ede7a9961cc43a13912a432ba78f8d8a3
-    - registry.k8s.io/kube-scheduler:v1.27.4
+    - registry.k8s.io/kube-scheduler:v1.27.5
     sizeBytes: 56270970
   - names:
     - docker.io/kindest/kindnetd:v20230330-48f316cd@sha256:c19d6362a6a928139820761475a38c24c0cf84d507b9ddf414a078cf627497af
@@ -134,8 +134,8 @@ status:
     bootID: ff953c1e-b771-4e96-87c2-15b38bcbccfa
     containerRuntimeVersion: containerd://1.6.19-46-g941215f49
     kernelVersion: 5.15.49-linuxkit-pr
-    kubeProxyVersion: v1.27.4
-    kubeletVersion: v1.27.4
+    kubeProxyVersion: v1.27.5
+    kubeletVersion: v1.27.5
     machineID: d6b16a5bfd8c49608b0cf3f4290187b7
     operatingSystem: linux
     osImage: Ubuntu 22.04.2 LTS
