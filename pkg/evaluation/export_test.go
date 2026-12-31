@@ -26,6 +26,7 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/rest"
@@ -359,4 +360,18 @@ func NewManagerForImpersonation(l logr.Logger, localClient client.Client, remote
 		sveltosNamespace: sveltosNamespace, clusterNamespace: clusterNamespace, clusterName: clusterName,
 		clusterType: clusterType, watchScope: clusterWideScope{},
 	}
+}
+
+// NewManagerWithRESTMapper returns a manager (not the process-wide one) whose remote REST mapper
+// is mapper. factoryStarted tells whether the remote clients are considered initialized.
+func NewManagerWithRESTMapper(l logr.Logger, mapper meta.RESTMapper, factoryStarted bool) *Manager {
+	return &manager{
+		log: l, mu: &sync.Mutex{}, remoteMapper: mapper, factoryStarted: factoryStarted,
+		watchScope: clusterWideScope{}, unknownResourcesToWatch: make([]schema.GroupVersionKind, 0),
+	}
+}
+
+// RestartIfNeededOfManager is RestartIfNeededOf for a manager built with NewManagerWithRESTMapper.
+func RestartIfNeededOfManager(m *Manager, gvk *schema.GroupVersionKind, action crd.ChangeType) {
+	m.restartIfNeeded(gvk, action)
 }

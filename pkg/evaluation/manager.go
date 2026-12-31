@@ -649,10 +649,44 @@ func (m *manager) EvaluateSecret(secretNamespace, secretName string) {
 	m.reloaderJobQueue[fmt.Sprintf("Secret:%s/%s", secretNamespace, secretName)] = true
 }
 
+// resetRESTMapper makes the REST mapper discover the API resources again the next time it is used.
+//
+// The mapper caches what discovery returned and, once that cache has been filled, never refreshes
+// it by itself: a CustomResourceDefinition installed afterwards stays unknown to it ("no matches
+// for kind") until the process restarts. Anything that changes the API resources served by the
+// cluster must reset it.
+func (m *manager) resetRESTMapper() {
+	// tryInitialize sets remoteMapper before it takes m.mu to set factoryStarted: remoteMapper may
+	// only be read once factoryStarted is seen true, which is what orders the two.
+	m.mu.Lock()
+	var mapper meta.RESTMapper
+	if m.factoryStarted {
+		mapper = m.remoteMapper
+	}
+	m.mu.Unlock()
+
+	if mapper == nil {
+		// The mapper is created in the background: nothing is cached yet
+		return
+	}
+
+	if resettable, ok := mapper.(meta.ResettableRESTMapper); ok {
+		resettable.Reset()
+	}
+}
+
+// restartIfNeeded reacts to a CustomResourceDefinition being added, modified or deleted.
+//
+// The REST mapper is always reset, so the new (or removed) kind is seen at its next use. A modify
+// matters too: a new CustomResourceDefinition is served by the API server only once it is
+// Established, and a mapper refilled before that would miss it.
+//
 // If there is any classifier/healthCheck using this GVK, restart agent
 // On restart, agent will be able to start a watcher (a watcher
 // cannot be started on api-resources not present in the cluster)
 func (m *manager) restartIfNeeded(gvk *schema.GroupVersionKind, action crd.ChangeType) {
+	m.resetRESTMapper()
+
 	if action == crd.Modify {
 		return
 	}
