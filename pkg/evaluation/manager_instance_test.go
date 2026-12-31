@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/klog/v2/textlogger"
 
@@ -113,5 +114,57 @@ var _ = Describe("Manager: one manager per cluster", func() {
 		evaluation.RestartIfNeededOf(first, &waitedFor, crd.Add)
 		Expect(firstRestarts.Load()).To(Equal(int32(1)))
 		Expect(secondRestarts.Load()).To(BeZero())
+	})
+})
+
+// fakeResettableMapper is a REST mapper that counts how many times it has been reset.
+type fakeResettableMapper struct {
+	meta.RESTMapper
+	resets atomic.Int32
+}
+
+func (f *fakeResettableMapper) Reset() {
+	f.resets.Add(1)
+}
+
+// A REST mapper caches discovery and does not refresh it by itself once filled. The CustomResourceDefinition
+// watcher is what tells the manager the API resources served by the cluster changed.
+var _ = Describe("Manager: REST mapper and CustomResourceDefinition changes", func() {
+	newManager := func(mapper meta.RESTMapper, factoryStarted bool) *evaluation.Manager {
+		return evaluation.NewManagerWithRESTMapper(textlogger.NewLogger(textlogger.NewConfig()), mapper, factoryStarted)
+	}
+
+	It("resets the REST mapper when a CustomResourceDefinition is added, modified or deleted", func() {
+		mapper := &fakeResettableMapper{}
+		m := newManager(mapper, true)
+
+		gvk := schema.GroupVersionKind{Group: exampleGroup, Version: apiVersionV1, Kind: widgetKind}
+
+		evaluation.RestartIfNeededOfManager(m, &gvk, crd.Add)
+		Expect(mapper.resets.Load()).To(Equal(int32(1)))
+
+		// Modify is when a new CustomResourceDefinition becomes Established
+		evaluation.RestartIfNeededOfManager(m, &gvk, crd.Modify)
+		Expect(mapper.resets.Load()).To(Equal(int32(2)))
+
+		evaluation.RestartIfNeededOfManager(m, &gvk, crd.Delete)
+		Expect(mapper.resets.Load()).To(Equal(int32(3)))
+	})
+
+	It("does not touch the REST mapper before the remote clients are initialized", func() {
+		mapper := &fakeResettableMapper{}
+		m := newManager(mapper, false)
+
+		gvk := schema.GroupVersionKind{Group: exampleGroup, Version: apiVersionV1, Kind: widgetKind}
+		evaluation.RestartIfNeededOfManager(m, &gvk, crd.Add)
+		Expect(mapper.resets.Load()).To(BeZero())
+	})
+
+	It("does not fail when the REST mapper cannot be reset", func() {
+		// A DefaultRESTMapper has no Reset method
+		m := newManager(meta.NewDefaultRESTMapper(nil), true)
+
+		gvk := schema.GroupVersionKind{Group: exampleGroup, Version: apiVersionV1, Kind: widgetKind}
+		Expect(func() { evaluation.RestartIfNeededOfManager(m, &gvk, crd.Add) }).ToNot(Panic())
 	})
 })
