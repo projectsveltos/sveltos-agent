@@ -18,10 +18,14 @@ package app
 
 import (
 	"context"
+	"net/http"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/projectsveltos/sveltos-agent/controllers"
 )
@@ -59,3 +63,30 @@ func GetReportMode(mode string) (controllers.Mode, bool) {
 
 // NoReports is the --run-mode value asking not to send reports.
 const NoReports = noReports
+
+// IsCRDPresent is isCRDPresent.
+func IsCRDPresent(ctx context.Context, c client.Reader, crdName string) (bool, error) {
+	return isCRDPresent(ctx, c, crdName)
+}
+
+// NewSharedMapperProvider returns the method handing out the shared REST mapper, built with
+// newMapper instead of the real one.
+func NewSharedMapperProvider(
+	newMapper func(*rest.Config, *http.Client) (meta.RESTMapper, error),
+) func(*rest.Config, *http.Client) (meta.RESTMapper, error) {
+
+	provider := &sharedMapperProvider{newMapper: newMapper}
+	return provider.get
+}
+
+// GetWorkerMapperProvider returns the MapperProvider the manager of a worker is created with.
+func GetWorkerMapperProvider() func(*rest.Config, *http.Client) (meta.RESTMapper, error) {
+	return getWorkerCtrlOptions(runtime.NewScheme(), ClusterRef{}).MapperProvider
+}
+
+// ResetSharedMapper forgets the shared REST mapper, so that the next worker creates it again.
+func ResetSharedMapper() {
+	mgmtMapperProvider.mu.Lock()
+	defer mgmtMapperProvider.mu.Unlock()
+	mgmtMapperProvider.mapper = nil
+}

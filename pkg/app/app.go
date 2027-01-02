@@ -583,7 +583,7 @@ type controllersParams struct {
 }
 
 func startClassifierReconciler(ctx context.Context, mgr manager.Manager, p *controllersParams) error {
-	isPresent, err := isCRDPresentWithRetry(ctx, mgr.GetClient(), "classifiers.lib.projectsveltos.io")
+	isPresent, err := isCRDPresentWithRetry(ctx, mgr.GetAPIReader(), "classifiers.lib.projectsveltos.io")
 	if err != nil || !isPresent {
 		return err
 	}
@@ -614,7 +614,7 @@ func startClassifierReconciler(ctx context.Context, mgr manager.Manager, p *cont
 }
 
 func startHealthCheckReconciler(ctx context.Context, mgr manager.Manager, p *controllersParams) error {
-	isPresent, err := isCRDPresentWithRetry(ctx, mgr.GetClient(), "healthchecks.lib.projectsveltos.io")
+	isPresent, err := isCRDPresentWithRetry(ctx, mgr.GetAPIReader(), "healthchecks.lib.projectsveltos.io")
 	if err != nil || !isPresent {
 		return err
 	}
@@ -651,7 +651,7 @@ func startHealthCheckReconciler(ctx context.Context, mgr manager.Manager, p *con
 }
 
 func startEventSourceReconciler(ctx context.Context, mgr manager.Manager, p *controllersParams) error {
-	isPresent, err := isCRDPresentWithRetry(ctx, mgr.GetClient(), "eventsources.lib.projectsveltos.io")
+	isPresent, err := isCRDPresentWithRetry(ctx, mgr.GetAPIReader(), "eventsources.lib.projectsveltos.io")
 	if err != nil || !isPresent {
 		return err
 	}
@@ -688,7 +688,7 @@ func startEventSourceReconciler(ctx context.Context, mgr manager.Manager, p *con
 }
 
 func startReloaderReconciler(ctx context.Context, mgr manager.Manager, p *controllersParams) error {
-	isPresent, err := isCRDPresentWithRetry(ctx, mgr.GetClient(), "reloaders.lib.projectsveltos.io")
+	isPresent, err := isCRDPresentWithRetry(ctx, mgr.GetAPIReader(), "reloaders.lib.projectsveltos.io")
 	if err != nil || !isPresent {
 		return err
 	}
@@ -723,9 +723,8 @@ func startControllers(ctx context.Context, mgr manager.Manager, p *controllersPa
 	// This must always exist. So isCRDPresent is not used, rather we keep trying till we
 	// successfully get it
 	for {
-		crd := &apiextensionsv1.CustomResourceDefinition{}
-		err := mgr.GetClient().Get(ctx, types.NamespacedName{Name: "debuggingconfigurations.lib.projectsveltos.io"}, crd)
-		if err == nil {
+		isPresent, err := isCRDPresent(ctx, mgr.GetAPIReader(), "debuggingconfigurations.lib.projectsveltos.io")
+		if err == nil && isPresent {
 			break
 		}
 
@@ -793,7 +792,11 @@ func fetchManagedClusterRestConfig(ctx context.Context, cfg *rest.Config, ref Cl
 
 // isCRDPresentWithRetry returns whether the CRD is installed. Failures to find out are retried every
 // second, until ctx is done.
-func isCRDPresentWithRetry(ctx context.Context, c client.Client, crdName string) (bool, error) {
+//
+// The CRD is read with c, which must not be the client of a manager: that one reads through the cache of
+// the manager, and the first Get of a CustomResourceDefinition would start an informer holding every CRD
+// of the cluster, with its OpenAPI schema. In a process serving many clusters this is done once per cluster.
+func isCRDPresentWithRetry(ctx context.Context, c client.Reader, crdName string) (bool, error) {
 	for {
 		isPresent, err := isCRDPresent(ctx, c, crdName)
 		if err == nil {
@@ -808,7 +811,7 @@ func isCRDPresentWithRetry(ctx context.Context, c client.Client, crdName string)
 	}
 }
 
-func isCRDPresent(ctx context.Context, c client.Client, crdName string) (bool, error) {
+func isCRDPresent(ctx context.Context, c client.Reader, crdName string) (bool, error) {
 	crd := &apiextensionsv1.CustomResourceDefinition{}
 
 	err := c.Get(ctx, types.NamespacedName{Name: crdName}, crd)
