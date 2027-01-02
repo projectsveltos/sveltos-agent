@@ -35,10 +35,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
-	memory "k8s.io/client-go/discovery/cached"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2/textlogger"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
@@ -177,7 +175,7 @@ type manager struct {
 
 	discardManagedFields bool
 
-	remoteMapper meta.RESTMapper
+	remoteMapper remoteRESTMapper
 	// factoryStarted is true once remoteMapper and remoteDynamicClient are initialized, i.e.
 	// once informers can be created
 	factoryStarted bool
@@ -472,7 +470,7 @@ func (m *manager) tryInitialize() error {
 		return fmt.Errorf("discovery client error: %w", err)
 	}
 
-	mapper := restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(dc))
+	mapper := newGroupVersionMapper(dc)
 
 	dClient, err := dynamic.NewForConfig(m.remoteConfig)
 	if err != nil {
@@ -663,23 +661,29 @@ func (m *manager) EvaluateSecret(secretNamespace, secretName string) {
 // for kind") until the process restarts. Anything that changes the API resources served by the
 // cluster must reset it.
 func (m *manager) resetRESTMapper() {
-	// tryInitialize sets remoteMapper before it takes m.mu to set factoryStarted: remoteMapper may
-	// only be read once factoryStarted is seen true, which is what orders the two.
-	m.mu.Lock()
-	var mapper meta.RESTMapper
-	if m.factoryStarted {
-		mapper = m.remoteMapper
-	}
-	m.mu.Unlock()
-
+	mapper := m.getRemoteMapper()
 	if mapper == nil {
 		// The mapper is created in the background: nothing is cached yet
 		return
 	}
 
-	if resettable, ok := mapper.(meta.ResettableRESTMapper); ok {
+	if resettable, ok := mapper.(interface{ Reset() }); ok {
 		resettable.Reset()
 	}
+}
+
+// getRemoteMapper returns the REST mapper of the managed cluster, nil until the remote clients are initialized.
+func (m *manager) getRemoteMapper() remoteRESTMapper {
+	// tryInitialize sets remoteMapper before it takes m.mu to set factoryStarted: remoteMapper may
+	// only be read once factoryStarted is seen true, which is what orders the two.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if !m.factoryStarted {
+		return nil
+	}
+
+	return m.remoteMapper
 }
 
 // restartIfNeeded reacts to a CustomResourceDefinition being added, modified or deleted.

@@ -39,11 +39,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -942,12 +940,13 @@ func (m *manager) impersonateAndFetchResourcesMatchingResourceSelector(ctx conte
 		Kind:    resourceSelector.Kind,
 	}
 
-	dc := discovery.NewDiscoveryClientForConfigOrDie(m.remoteConfig)
-	groupResources, err := restmapper.GetAPIGroupResources(dc)
-	if err != nil {
-		return nil, err
+	// The mapper of the managed cluster is shared by all evaluations: asking the cluster for all its API
+	// resources each time would be slow, and a copy of them is garbage for each evaluation
+	mapper := m.getRemoteMapper()
+	if mapper == nil {
+		logger.V(logs.LogDebug).Info(factoryError)
+		return nil, errors.New(factoryError)
 	}
-	mapper := restmapper.NewDiscoveryRESTMapper(groupResources)
 
 	mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
 	if err != nil {
