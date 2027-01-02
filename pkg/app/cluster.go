@@ -18,12 +18,16 @@ package app
 
 import (
 	"context"
+	"net/http"
+	"sync"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -51,7 +55,7 @@ func ServeCluster(ctx context.Context, mgmtConfig *rest.Config, scheme *runtime.
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	mgmtConfig = rest.CopyConfig(mgmtConfig)
+	mgmtConfig = workerMgmtConfig(mgmtConfig)
 
 	remoteRestConfig, err := fetchManagedClusterRestConfig(workerCtx, mgmtConfig, ref, logger)
 	if err != nil {
@@ -81,6 +85,7 @@ func ServeCluster(ctx context.Context, mgmtConfig *rest.Config, scheme *runtime.
 	// being installed restarts this worker only.
 	evaluator := evaluation.NewManager(workerCtx, logger, &evaluation.ManagerParams{
 		LocalConfig:          mgr.GetConfig(),
+		LocalRESTMapper:      mgr.GetRESTMapper(),
 		RemoteConfig:         remoteRestConfig,
 		LocalClient:          mgr.GetClient(),
 		RemoteClient:         remoteClient,
@@ -121,13 +126,67 @@ func ServeCluster(ctx context.Context, mgmtConfig *rest.Config, scheme *runtime.
 	return mgr.Start(workerCtx)
 }
 
+// workerMgmtConfig returns the configuration the manager of a worker uses to reach the management cluster.
+//
+// Compression is switched off: the management cluster is where sveltos-agent runs, so there is little to
+// gain, and every open watch holds a gzip decompressor (about 40 KB). A worker has about ten watches, and a
+// process serves many workers.
+func workerMgmtConfig(mgmtConfig *rest.Config) *rest.Config {
+	workerConfig := rest.CopyConfig(mgmtConfig)
+	workerConfig.DisableCompression = true
+	return workerConfig
+}
+
+// sharedMapperProvider creates the REST mapper of the management cluster once and hands the same
+// one to every caller. Each worker has a manager, and every manager talks to the same management
+// cluster: without this each manager builds and keeps its own copy of the same discovery data.
+type sharedMapperProvider struct {
+	newMapper func(*rest.Config, *http.Client) (meta.RESTMapper, error)
+
+	mu     sync.Mutex
+	mapper meta.RESTMapper
+}
+
+// get returns the shared mapper, creating it on the first call. A failure is not remembered: the
+// next call tries again. The mapper uses an HTTP client of its own, so it does not depend on the
+// lifetime of the manager that asked for it first (a worker is started again when its token expires).
+func (p *sharedMapperProvider) get(restConfig *rest.Config, _ *http.Client) (meta.RESTMapper, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.mapper != nil {
+		return p.mapper, nil
+	}
+
+	httpClient, err := rest.HTTPClientFor(restConfig)
+	if err != nil {
+		return nil, err
+	}
+
+	mapper, err := p.newMapper(restConfig, httpClient)
+	if err != nil {
+		return nil, err
+	}
+
+	p.mapper = mapper
+	return mapper, nil
+}
+
+// mgmtMapperProvider is used by the manager of every worker: all of them serve clusters from the
+// same management cluster.
+var (
+	mgmtMapperProvider = &sharedMapperProvider{newMapper: apiutil.NewDynamicRESTMapper}
+)
+
 // getWorkerCtrlOptions returns the options of the manager of one cluster of a group: a cache
-// scoped to that cluster, and no metrics, probes or webhook (served once by the process).
+// scoped to that cluster, and no metrics, probes or webhook (served once by the process). The REST
+// mapper of the management cluster is shared by all workers.
 func getWorkerCtrlOptions(s *runtime.Scheme, ref ClusterRef) ctrl.Options {
 	return ctrl.Options{
 		Scheme:                 s,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
+		MapperProvider:         mgmtMapperProvider.get,
 		Cache:                  getCacheOptions(true, ref),
 		Controller: config.Controller{
 			// All workers register controllers with the same names, and a worker is started

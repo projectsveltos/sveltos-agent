@@ -35,10 +35,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
-	memory "k8s.io/client-go/discovery/cached"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2/textlogger"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
@@ -177,7 +175,7 @@ type manager struct {
 
 	discardManagedFields bool
 
-	remoteMapper meta.RESTMapper
+	remoteMapper remoteRESTMapper
 	// factoryStarted is true once remoteMapper and remoteDynamicClient are initialized, i.e.
 	// once informers can be created
 	factoryStarted bool
@@ -240,6 +238,11 @@ type ManagerParams struct {
 	EventRecorder events.EventRecorder
 	WatchScope    WatchScope
 
+	// LocalRESTMapper is the REST mapper of the cluster LocalConfig points to. The manager builds clients of
+	// its own for that cluster: given this mapper they do not build, and keep, a copy of their own. A process
+	// serving many clusters passes the mapper all of them share. When nil, each client builds its own.
+	LocalRESTMapper meta.RESTMapper
+
 	// LuaCallStackSize and LuaRegistrySize size the Lua states. Zero means the Lua default.
 	LuaCallStackSize int
 	LuaRegistrySize  int
@@ -297,7 +300,7 @@ func newManager(ctx context.Context, l logr.Logger, params *ManagerParams) *mana
 		remoteClient: params.RemoteClient, remoteConfig: params.RemoteConfig,
 	}
 
-	m.versionCheckClient = newVersionCheckClient(params.LocalConfig, params.LocalClient, l)
+	m.versionCheckClient = newVersionCheckClient(params.LocalConfig, params.LocalRESTMapper, params.LocalClient, l)
 	m.reloaderTargetsClient = newReloaderTargetsClient(params.RemoteConfig, params.RemoteClient, l)
 	m.classifierJobQueue = make(map[string]bool)
 	m.healthCheckJobQueue = make(map[string]bool)
@@ -408,8 +411,10 @@ func (m *manager) startCRDWatcherIfNeeded(ctx context.Context) {
 // ConfigMap (see manager.versionCheckClient). Falls back to localClient - the pre-existing,
 // cached behavior - if the uncached client can't be built, rather than leaving version
 // tracking without a client at all.
-func newVersionCheckClient(localConfig *rest.Config, localClient client.Client, l logr.Logger) client.Client {
-	versionCheckClient, err := client.New(localConfig, client.Options{})
+func newVersionCheckClient(localConfig *rest.Config, localMapper meta.RESTMapper, localClient client.Client,
+	l logr.Logger) client.Client {
+
+	versionCheckClient, err := client.New(localConfig, client.Options{Mapper: localMapper})
 	if err != nil {
 		l.Error(err, "failed to create uncached client for version tracking, falling back to cached client")
 		return localClient
@@ -465,7 +470,7 @@ func (m *manager) tryInitialize() error {
 		return fmt.Errorf("discovery client error: %w", err)
 	}
 
-	mapper := restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(dc))
+	mapper := newGroupVersionMapper(dc)
 
 	dClient, err := dynamic.NewForConfig(m.remoteConfig)
 	if err != nil {
@@ -656,23 +661,29 @@ func (m *manager) EvaluateSecret(secretNamespace, secretName string) {
 // for kind") until the process restarts. Anything that changes the API resources served by the
 // cluster must reset it.
 func (m *manager) resetRESTMapper() {
-	// tryInitialize sets remoteMapper before it takes m.mu to set factoryStarted: remoteMapper may
-	// only be read once factoryStarted is seen true, which is what orders the two.
-	m.mu.Lock()
-	var mapper meta.RESTMapper
-	if m.factoryStarted {
-		mapper = m.remoteMapper
-	}
-	m.mu.Unlock()
-
+	mapper := m.getRemoteMapper()
 	if mapper == nil {
 		// The mapper is created in the background: nothing is cached yet
 		return
 	}
 
-	if resettable, ok := mapper.(meta.ResettableRESTMapper); ok {
+	if resettable, ok := mapper.(interface{ Reset() }); ok {
 		resettable.Reset()
 	}
+}
+
+// getRemoteMapper returns the REST mapper of the managed cluster, nil until the remote clients are initialized.
+func (m *manager) getRemoteMapper() remoteRESTMapper {
+	// tryInitialize sets remoteMapper before it takes m.mu to set factoryStarted: remoteMapper may
+	// only be read once factoryStarted is seen true, which is what orders the two.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if !m.factoryStarted {
+		return nil
+	}
+
+	return m.remoteMapper
 }
 
 // restartIfNeeded reacts to a CustomResourceDefinition being added, modified or deleted.

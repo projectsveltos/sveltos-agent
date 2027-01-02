@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -121,3 +122,15 @@ func findByObject(objects map[client.Object]cache.ByObject, kind client.Object) 
 	Fail("object not found in the cache options")
 	return cache.ByObject{}
 }
+
+var _ = Describe("Configuration a worker uses to reach the management cluster", func() {
+	It("does not use compression, and leaves the configuration it was given alone", func() {
+		original := &rest.Config{Host: "https://management:6443"}
+
+		workerConfig := app.WorkerMgmtConfig(original)
+
+		Expect(workerConfig.DisableCompression).To(BeTrue())
+		Expect(workerConfig.Host).To(Equal(original.Host))
+		Expect(original.DisableCompression).To(BeFalse())
+	})
+})
