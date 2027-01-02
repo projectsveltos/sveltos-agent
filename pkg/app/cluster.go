@@ -55,7 +55,7 @@ func ServeCluster(ctx context.Context, mgmtConfig *rest.Config, scheme *runtime.
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	mgmtConfig = rest.CopyConfig(mgmtConfig)
+	mgmtConfig = workerMgmtConfig(mgmtConfig)
 
 	remoteRestConfig, err := fetchManagedClusterRestConfig(workerCtx, mgmtConfig, ref, logger)
 	if err != nil {
@@ -124,6 +124,17 @@ func ServeCluster(ctx context.Context, mgmtConfig *rest.Config, scheme *runtime.
 	}()
 
 	return mgr.Start(workerCtx)
+}
+
+// workerMgmtConfig returns the configuration the manager of a worker uses to reach the management cluster.
+//
+// Compression is switched off: the management cluster is where sveltos-agent runs, so there is little to
+// gain, and every open watch holds a gzip decompressor (about 40 KB). A worker has about ten watches, and a
+// process serves many workers.
+func workerMgmtConfig(mgmtConfig *rest.Config) *rest.Config {
+	workerConfig := rest.CopyConfig(mgmtConfig)
+	workerConfig.DisableCompression = true
+	return workerConfig
 }
 
 // sharedMapperProvider creates the REST mapper of the management cluster once and hands the same

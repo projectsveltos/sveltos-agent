@@ -90,3 +90,8 @@ func ResetSharedMapper() {
 	defer mgmtMapperProvider.mu.Unlock()
 	mgmtMapperProvider.mapper = nil
 }
+
+// WorkerMgmtConfig is workerMgmtConfig.
+func WorkerMgmtConfig(mgmtConfig *rest.Config) *rest.Config {
+	return workerMgmtConfig(mgmtConfig)
+}
