@@ -240,6 +240,11 @@ type ManagerParams struct {
 	EventRecorder events.EventRecorder
 	WatchScope    WatchScope
 
+	// LocalRESTMapper is the REST mapper of the cluster LocalConfig points to. The manager builds clients of
+	// its own for that cluster: given this mapper they do not build, and keep, a copy of their own. A process
+	// serving many clusters passes the mapper all of them share. When nil, each client builds its own.
+	LocalRESTMapper meta.RESTMapper
+
 	// LuaCallStackSize and LuaRegistrySize size the Lua states. Zero means the Lua default.
 	LuaCallStackSize int
 	LuaRegistrySize  int
@@ -297,7 +302,7 @@ func newManager(ctx context.Context, l logr.Logger, params *ManagerParams) *mana
 		remoteClient: params.RemoteClient, remoteConfig: params.RemoteConfig,
 	}
 
-	m.versionCheckClient = newVersionCheckClient(params.LocalConfig, params.LocalClient, l)
+	m.versionCheckClient = newVersionCheckClient(params.LocalConfig, params.LocalRESTMapper, params.LocalClient, l)
 	m.reloaderTargetsClient = newReloaderTargetsClient(params.RemoteConfig, params.RemoteClient, l)
 	m.classifierJobQueue = make(map[string]bool)
 	m.healthCheckJobQueue = make(map[string]bool)
@@ -408,8 +413,10 @@ func (m *manager) startCRDWatcherIfNeeded(ctx context.Context) {
 // ConfigMap (see manager.versionCheckClient). Falls back to localClient - the pre-existing,
 // cached behavior - if the uncached client can't be built, rather than leaving version
 // tracking without a client at all.
-func newVersionCheckClient(localConfig *rest.Config, localClient client.Client, l logr.Logger) client.Client {
-	versionCheckClient, err := client.New(localConfig, client.Options{})
+func newVersionCheckClient(localConfig *rest.Config, localMapper meta.RESTMapper, localClient client.Client,
+	l logr.Logger) client.Client {
+
+	versionCheckClient, err := client.New(localConfig, client.Options{Mapper: localMapper})
 	if err != nil {
 		l.Error(err, "failed to create uncached client for version tracking, falling back to cached client")
 		return localClient

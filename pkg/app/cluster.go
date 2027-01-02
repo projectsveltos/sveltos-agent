@@ -85,6 +85,7 @@ func ServeCluster(ctx context.Context, mgmtConfig *rest.Config, scheme *runtime.
 	// being installed restarts this worker only.
 	evaluator := evaluation.NewManager(workerCtx, logger, &evaluation.ManagerParams{
 		LocalConfig:          mgr.GetConfig(),
+		LocalRESTMapper:      mgr.GetRESTMapper(),
 		RemoteConfig:         remoteRestConfig,
 		LocalClient:          mgr.GetClient(),
 		RemoteClient:         remoteClient,

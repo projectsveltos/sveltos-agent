@@ -375,3 +375,10 @@ func NewManagerWithRESTMapper(l logr.Logger, mapper meta.RESTMapper, factoryStar
 func RestartIfNeededOfManager(m *Manager, gvk *schema.GroupVersionKind, action crd.ChangeType) {
 	m.restartIfNeeded(gvk, action)
 }
+
+// NewVersionCheckClient is newVersionCheckClient.
+func NewVersionCheckClient(localConfig *rest.Config, localMapper meta.RESTMapper, localClient client.Client,
+	l logr.Logger) client.Client {
+
+	return newVersionCheckClient(localConfig, localMapper, localClient, l)
+}
